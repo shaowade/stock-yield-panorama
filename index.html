@@ -326,6 +326,22 @@ tbody tr:hover .rowx{opacity:1}
 .syncstate[data-s=busy]{background:var(--pri-soft);color:var(--pri)}
 .syncrow{display:flex;gap:8px;flex-wrap:wrap;margin-top:9px}
 .syncrow .btn{text-decoration:none;line-height:1.6}
+/* 手动连接：换 Gist / 换账号 */
+.syncsep{border-top:1px dashed var(--bd);margin:16px 0 14px}
+.gistline{display:flex;align-items:center;gap:7px;margin-top:10px;font-size:11.5px;color:var(--tx3);flex-wrap:wrap}
+.gistline code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11px;padding:2px 7px;
+  border-radius:5px;background:var(--bd2);color:var(--tx2);letter-spacing:.3px}
+.gistline .btn{margin-left:auto;height:25px;padding:0 10px;font-size:11px;line-height:23px}
+.accts{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}
+.acct{display:inline-flex;align-items:center;gap:5px;padding:3px 5px 3px 10px;border-radius:99px;
+  border:1px solid var(--bd);font-size:11.5px;font-weight:600;color:var(--tx2);background:var(--bg);
+  cursor:pointer;transition:border-color .15s,background .15s;max-width:100%}
+.acct:hover{border-color:var(--pri);color:var(--pri)}
+.acct.on{border-color:var(--pri);color:var(--pri);background:var(--pri-soft)}
+.acct i{font-style:normal;font-weight:400;color:var(--tx3);font-size:10.5px;letter-spacing:.2px}
+.acct.on i{color:var(--pri)}
+.acct .x{padding:0 3px;margin-left:2px;color:var(--tx3);font-weight:700;font-size:13px;line-height:1}
+.acct .x:hover{color:var(--up)}
 
 /* ============ 买卖计划弹窗 ============ */
 .dlg.wide{max-width:640px}
@@ -875,10 +891,13 @@ td.eg input::-webkit-outer-spin-button,td.eg input::-webkit-inner-spin-button{-w
         </p>
       </div>
 
-      <div class="field" id="syncStep2" style="display:none">
+      <div class="field" id="syncStateWrap">
         <label>同步状态</label>
         <div class="syncstate" id="syncState">—</div>
-        <div class="syncrow">
+      </div>
+
+      <div class="field" id="syncStep2" style="display:none">
+        <div class="syncrow" style="margin-top:0">
           <button class="btn sm" id="syncPull" type="button">从云端恢复</button>
           <button class="btn sm" id="syncPush" type="button">立即上传</button>
           <a class="btn sm" id="syncLink" target="_blank" rel="noopener" style="display:none">查看云端文件</a>
@@ -886,6 +905,29 @@ td.eg input::-webkit-outer-spin-button,td.eg input::-webkit-inner-spin-button{-w
         <p class="hint" style="margin:9px 0 0">
           改数据后会自动上传（约 4 秒后）；换设备时点「从云端恢复」即可拿回表格、持仓与买卖计划。
           行情价格每次都现取，不占云端空间。
+        </p>
+        <div class="gistline" id="syncNow" style="display:none">
+          <span>当前空间</span><code id="syncNowId">—</code>
+          <button class="btn sm" id="syncCopy" type="button">复制地址</button>
+        </div>
+      </div>
+
+      <div class="syncsep"></div>
+
+      <div class="field" id="syncStep3">
+        <label>连接别的 Gist · 换账号 / 换空间都在这儿</label>
+        <input id="syncGist" type="text" placeholder="粘贴 Gist 链接或 ID，如 https://gist.github.com/you/3f2a1b…"
+               autocomplete="off" spellcheck="false">
+        <input id="syncTokenNew" type="password" style="margin-top:8px"
+               placeholder="新令牌（换账号才填，留空沿用当前）" autocomplete="off" spellcheck="false">
+        <div class="syncrow">
+          <button class="btn sm" id="syncUsePull" type="button">连接并拉取云端</button>
+          <button class="btn sm" id="syncUsePush" type="button">连接并上传本机</button>
+        </div>
+        <div class="accts" id="syncAccts"></div>
+        <p class="hint" style="margin:9px 0 0">
+          同一个 Gist 地址 + 令牌填到另一台设备（或家人手机），就能看到同一份数据；<br>
+          换一个 Gist 地址就是<b>另一本独立账本</b>，互不影响。连接过的账号会记在这台设备的按钮列表里，点一下即可切回。
         </p>
       </div>
     </div>
@@ -4628,7 +4670,7 @@ init();
 /* ================= 云端同步 · 只存在你自己的 GitHub 私密 Gist =================
    数据不上传到任何第三方服务器：私密 Gist 只有持有你自己令牌的人能读。
    页面上只有「空壳」，别人打开看不到你的股票、持仓与计划。 */
-var SYNC = { token: '', gistId: '', at: 0, busy: false, timer: null, last: '' };
+var SYNC = { token: '', gistId: '', at: 0, busy: false, using: false, timer: null, last: '' };
 var KTK = 'dg.gh.token', KGS = 'dg.gh.gist', KAT = 'dg.gh.at', KTS = 'dg.ts';
 var SDESC = '股息率全景表 · 云端同步', SFILE = 'yield-panorama.json';
 
@@ -4676,7 +4718,8 @@ function syncUpTitle() {
   if (!SYNC.token || !SYNC.gistId) {
     b.title = '立即上传到云端 · 还没连接，点左边「同步」设置一次即可';
   } else if (SYNC.at) {
-    b.title = '立即上传到云端 · 上次同步 ' + new Date(SYNC.at).toLocaleString('zh-CN', { hour12: false });
+    b.title = '立即上传到云端 · 空间 ' + SYNC.gistId.slice(0, 6)
+      + ' · 上次同步 ' + new Date(SYNC.at).toLocaleString('zh-CN', { hour12: false });
   } else {
     b.title = '立即上传到云端（GitHub 私密 Gist）';
   }
@@ -4694,6 +4737,17 @@ function syncUiLinked(on) {
   } else {
     lk.style.display = 'none';
   }
+  const now = $('syncNow');
+  if (now) {
+    now.style.display = (on && SYNC.gistId) ? '' : 'none';
+    const idEl = $('syncNowId');
+    if (idEl) {
+      idEl.textContent = SYNC.gistId ? (SYNC.gistId.length > 16
+        ? SYNC.gistId.slice(0, 10) + '…' + SYNC.gistId.slice(-4) : SYNC.gistId) : '—';
+      idEl.title = SYNC.gistId || '';
+    }
+  }
+  acctPaint();
   syncDot(on ? 'on' : '');
 }
 
@@ -4799,7 +4853,8 @@ function syncPush(silent) {
     if (!r.ok) {
       const msg = r.status === 0 ? '连不上 GitHub（api.github.com），换个网络或稍后重试'
         : r.status === 401 ? '令牌失效，请重新连接'
-        : r.status === 404 ? '云端文件已被删除，请点「重新连接」'
+        : r.status === 403 ? '没有写入权限：别人的 Gist 只能读，请连回自己的空间'
+        : r.status === 404 ? '云端文件已被删除，或无权访问，请点「重新连接」'
         : '上传失败（' + r.status + '）';
       syncState(msg, 'err');
       return false;
@@ -4821,6 +4876,7 @@ function syncConnect(tk) {
     if (r.status === 401) throw new Error('令牌无效或已过期');
     if (r.status === 0) throw new Error('连不上 GitHub（api.github.com），换个网络或稍后重试');
     if (!r.ok) throw new Error('验证失败（' + r.status + '）');
+    SYNC.login = (r.data && r.data.login) || '';
     return ghApi('/gists?per_page=100');
   }).then((r) => {
     if (r.status === 401) throw new Error('令牌无效或已过期');
@@ -4838,6 +4894,7 @@ function syncConnect(tk) {
       localStorage.setItem(KGS, SYNC.gistId);
       localStorage.setItem(KTK, SYNC.token);
     } catch (e) {}
+    acctRemember(SYNC.login, SYNC.token, SYNC.gistId);
 
     return syncFetch().then((p) => {
       if (!p || !p.data) return syncPush(true).then(() => '已连接 · 云端为空，已上传本机数据');
@@ -4861,6 +4918,146 @@ function syncConnect(tk) {
   });
 }
 
+/* ---------------- 手动连接：换 Gist / 换账号 ---------------- */
+var KAC = 'dg.gh.accts';
+
+/** 从链接或裸 ID 里抠出 Gist ID（32~64 位十六进制，或带用户名的短码） */
+function parseGistId(tx) {
+  var raw = String(tx || '').trim();
+  if (!raw) return '';
+  var m = raw.match(/([0-9a-f]{20,64})(?![0-9a-f])/i);
+  if (m) return m[1];
+  m = raw.match(/gist\.github\.com\/(?:[\w.-]+\/)?([0-9a-f]{6,})/i);
+  return m ? m[1] : '';
+}
+
+function acctRead() {
+  try { var a = JSON.parse(localStorage.getItem(KAC) || '[]'); return Array.isArray(a) ? a : []; } catch (e) { return []; }
+}
+function acctWrite(list) {
+  try { localStorage.setItem(KAC, JSON.stringify(list.slice(0, 6))); } catch (e) {}
+}
+/** 记住一个连接过的「令牌 + Gist」，最多 6 个，点一下就能切回 */
+function acctRemember(login, token, gistId) {
+  if (!gistId) return;
+  var list = acctRead().filter(function (a) { return a.gist !== gistId; });
+  list.unshift({ login: login || '', token: token || '', gist: gistId, at: Date.now() });
+  acctWrite(list);
+  acctPaint();
+}
+function acctPaint() {
+  var box = $('syncAccts');
+  if (!box) return;
+  var list = acctRead();
+  if (!list.length) { box.innerHTML = ''; return; }
+  box.innerHTML = list.map(function (a, i) {
+    var on = a.gist === SYNC.gistId;
+    var name = a.login ? '@' + a.login : '账户 ' + (i + 1);
+    return '<span class="acct' + (on ? ' on' : '') + '" data-gist="' + esc(a.gist) + '"'
+      + ' title="' + esc(name + ' · ' + a.gist + (on ? '（当前空间）' : ' · 点击切换')) + '">'
+      + '<b>' + esc(name) + '</b><i>· ' + a.gist.slice(0, 6) + '</i>'
+      + '<span class="x" data-del="' + esc(a.gist) + '" title="从本机列表移除（云端数据不受影响）">×</span></span>';
+  }).join('');
+}
+
+/** 取状态条里刚写入的具体原因（syncPush 失败时会写明 401/403/404），避免被笼统文案盖掉 */
+function syncLastMsg(fallback) {
+  var st = $('syncState');
+  var t = (st && st.textContent || '').trim();
+  return (t && t !== '—' && t.length > 4) ? t : fallback;
+}
+
+/** 连接并拉取 / 连接并上传 的主流程 */
+function syncUse(mode) {
+  var gid = parseGistId($('syncGist').value);
+  var tkNew = $('syncTokenNew').value.trim();
+  // 令牌来源优先级：新填的 → 已保存的 → 上面首次那个输入框里刚填还没点连接的
+  var tk = tkNew || SYNC.token || (($('syncToken') && $('syncToken').value.trim()) || '');
+  if (!gid) { syncState('先粘贴 Gist 链接或 ID', 'err'); try { $('syncGist').focus(); } catch (e) {} return; }
+  if (!tk) { syncState('还没有令牌：填一个 GitHub 令牌才能读写云端', 'err'); try { $('syncTokenNew').focus(); } catch (e) {} return; }
+  if (SYNC.using) return;
+  SYNC.using = true;
+  syncState('正在验证令牌与空间…', 'busy');
+  var login = '';
+  ghApi('/user').then(function (u) {
+    if (u.status === 401) throw new Error('令牌无效或已过期');
+    if (u.status === 0) throw new Error('连不上 GitHub（api.github.com），换个网络或稍后重试');
+    if (!u.ok) throw new Error('令牌验证失败（' + u.status + '）');
+    login = (u.data && u.data.login) || '';
+    return ghApi('/gists/' + gid);
+  }).then(function (g) {
+    if (g.status === 401) throw new Error('令牌无效或已过期');
+    if (g.status === 404) throw new Error('找不到这个 Gist：地址不对，或这个令牌没有访问权限');
+    if (g.status === 403) throw new Error('令牌无权访问这个 Gist');
+    if (!g.ok) throw new Error('读取 Gist 失败（' + (g.status || '网络错误') + '）');
+    var files = (g.data && g.data.files) || {};
+    var has = !!files[SFILE];
+    var pub = !!(g.data && g.data.public);
+    var prev = SYNC.gistId;
+
+    var nC = 0;
+    if (has) {
+      try {
+        var f = files[SFILE];
+        var obj = f.content ? JSON.parse(f.content) : null;
+        if (obj && obj.data && obj.data.stocks && Array.isArray(obj.data.stocks.stocks)) nC = obj.data.stocks.stocks.length;
+      } catch (e) {}
+    }
+
+    if (mode === 'push' && has && prev !== gid) {
+      if (!confirm('这个 Gist 里已经有数据，用本机覆盖它？\n（覆盖后旧版本只能在 Gist 的修订记录里找回）')) throw new Error('已取消');
+    }
+
+    // 绑定到新空间
+    SYNC.token = tk;
+    SYNC.gistId = gid;
+    try {
+      localStorage.setItem(KTK, tk);
+      localStorage.setItem(KGS, gid);
+      localStorage.setItem(KAT, String(Date.now()));
+    } catch (e) {}
+    acctRemember(login, tk, gid);
+    syncUiLinked(true);
+    $('syncGist').value = '';
+    $('syncTokenNew').value = '';
+
+    if (mode === 'push') {
+      return syncPush(true).then(function (ok) {
+        if (!ok) throw new Error(syncLastMsg('上传失败，检查网络或令牌'));
+        return '已连到新空间并上传本机数据' + (pub ? '（提醒：这是公开 Gist）' : '');
+      });
+    }
+    if (!has) {
+      if (!confirm('这个 Gist 里还没有本页数据，要用本机数据写进去吗？')) throw new Error('已取消');
+      return syncPush(true).then(function (ok) {
+        if (!ok) throw new Error(syncLastMsg('上传失败，检查网络或令牌'));
+        return '云端为空，已把本机数据写进去';
+      });
+    }
+    return syncFetch().then(function (pl) {
+      if (!pl || !pl.data) throw new Error('云端文件格式不对，解析失败');
+      var nn = ((pl.data.stocks || {}).stocks || []).length;
+      var mm = ((pl.data.etf || {}).items || []).length;
+      if (!confirm('从云端拉取并覆盖本机？\n\n云端：' + nn + ' 只股票 · ' + mm + ' 只 ETF\n本机：'
+        + S.stocks.length + ' 只股票 · ' + ES.items.length + ' 只 ETF')) throw new Error('已取消');
+      syncApply(pl);
+      SYNC.last = JSON.stringify(pl.data);
+      return '已连到新空间，恢复 ' + nn + ' 只股票 / ' + mm + ' 只 ETF' + (pub ? '（提醒：这是公开 Gist）' : '');
+    });
+  }).then(function (msg) {
+    SYNC.using = false;
+    syncState(msg + ' · ' + new Date().toLocaleTimeString('zh-CN', { hour12: false }), 'ok');
+    toast(msg);
+    acctPaint();
+  }).catch(function (err) {
+    SYNC.using = false;
+    var m = (err && err.message) || '连接失败';
+    if (m === '已取消') { syncState('已取消，本机数据未改动', ''); return; }
+    syncState(m, 'err');
+    syncDot('err');
+  });
+}
+
 function syncCreate() {
   const p = syncPayload();
   const body = { description: SDESC, public: false, files: {} };
@@ -4874,6 +5071,7 @@ function syncCreate() {
       localStorage.setItem(KTK, SYNC.token);
       localStorage.setItem(KAT, String(SYNC.at));
     } catch (e) {}
+    acctRemember(SYNC.login, SYNC.token, SYNC.gistId);
     SYNC.last = JSON.stringify(p.data);
     return '已连接 · 新建私密 Gist 并上传';
   });
@@ -4981,6 +5179,47 @@ $('syncOff').addEventListener('click', () => {
   syncState('未连接 · 数据只在本机浏览器', '');
   $('syncToken').value = '';
   toast('已断开同步');
+});
+
+/* ---- 手动连接：按钮 / 回车 / 账号切换 ---- */
+$('syncUsePull').addEventListener('click', () => syncUse('pull'));
+$('syncUsePush').addEventListener('click', () => syncUse('push'));
+$('syncGist').addEventListener('keydown', (e) => { if (e.key === 'Enter') syncUse('pull'); });
+$('syncTokenNew').addEventListener('keydown', (e) => { if (e.key === 'Enter') syncUse('pull'); });
+$('syncGist').addEventListener('input', () => {
+  const v = $('syncGist').value.trim();
+  const id = parseGistId(v);
+  if (v && !id) syncState('看不出 Gist ID：粘贴完整链接（gist.github.com/用户名/编号）或直接贴编号', 'err');
+});
+
+$('syncCopy').addEventListener('click', () => {
+  if (!SYNC.gistId) return;
+  const url = 'https://gist.github.com/' + SYNC.gistId;
+  const done = () => toast('已复制：' + url);
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(url).then(done, () => window.prompt('复制这个地址：', url));
+  } else {
+    window.prompt('复制这个地址：', url);
+  }
+});
+
+$('syncAccts').addEventListener('click', (e) => {
+  const del = e.target.closest('[data-del]');
+  if (del) {
+    e.stopPropagation();
+    acctWrite(acctRead().filter((a) => a.gist !== del.dataset.del));
+    acctPaint();
+    toast('已从本机列表移除（云端数据不受影响）');
+    return;
+  }
+  const it = e.target.closest('.acct');
+  if (!it) return;
+  const a = acctRead().filter((x) => x.gist === it.dataset.gist)[0];
+  if (!a) return;
+  $('syncGist').value = a.gist;
+  $('syncTokenNew').value = a.token || '';
+  if (a.gist === SYNC.gistId) { syncState('已经是当前空间', 'ok'); return; }
+  syncUse('pull');
 });
 
 /* ================= 数据备份：导出 / 导入 JSON ================= */
