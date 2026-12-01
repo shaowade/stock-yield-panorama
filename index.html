@@ -813,7 +813,7 @@ td.eg input::-webkit-outer-spin-button,td.eg input::-webkit-inner-spin-button{-w
         </div>
       </div>
       <div class="field">
-        <label>盈亏率分母（总盈亏 ÷ 多少，卖过之后一定要看这里）</label>
+        <label>盈亏率分母（只影响摊薄 / 分红冲减口径）</label>
         <div class="chips" id="cfgRate">
           <button class="chip" data-rate="auto">自动 · 卖过就按累计投入</button>
           <button class="chip" data-rate="cost">剩余持仓成本</button>
@@ -829,12 +829,17 @@ td.eg input::-webkit-outer-spin-button,td.eg input::-webkit-inner-spin-button{-w
       <div class="field">
         <label>持仓成本口径（和券商 App 成本价对不上就先切这里）</label>
         <div class="chips" id="cfgCost">
-          <button class="chip" data-cost="ex">摊薄成本 · 分红不冲减</button>
-          <button class="chip" data-cost="div">分红冲减成本 · 多数券商</button>
+          <button class="chip" data-cost="smart">自动</button>
+          <button class="chip" data-cost="avg">买入均价</button>
+          <button class="chip" data-cost="ex">摊薄成本</button>
+          <button class="chip" data-cost="div">分红冲减</button>
         </div>
         <p class="hint" style="margin:7px 0 0">
-          <b>摊薄成本</b> = 累计买入（含费用）− 累计卖出（扣费用），分红单独算在「含息盈亏」里。<br>
-          <b>分红冲减成本</b> = 再把到账的现金分红从成本里减掉，券商 App 上的成本价通常是这个（分红越多，成本越低，甚至变负）。
+          <b>买入均价</b> = 每次买入后重新加权，卖出<b>不改</b>这个价。多数券商 App 的「成本价」栏就是它。<br>
+          <b>摊薄成本</b> = 累计买入（含费用）− 累计卖出（扣费用）。卖出一笔亏损单，这个成本价就会被<b>抬高</b>，
+          割得越多越离谱（买入均价 2.686 的 ETF，割完能变成 8.163，看着像亏 69%，其实只亏 6%）。<br>
+          <b>分红冲减</b> = 摊薄成本再减掉到账的税后分红，高分红股的成本价通常是这个。<br>
+          <b>自动</b>：摊薄成本价超过买入均价 1.25 倍时改用买入均价，否则有分红用分红冲减、没分红用摊薄。
         </p>
       </div>
       <p class="hint" style="margin:0">
@@ -1099,7 +1104,8 @@ const DEF = {
   bollP: 'day',
   bollFq: 'qfq',
   pnlMode: 'ex',          // 盈亏口径：ex = 券商口径（不含分红），div = 含分红（税后）
-  costMode: 'ex',         // 成本口径：ex = 摊薄成本（不含分红），div = 分红冲减成本（部分券商）
+  costMode: 'smart',      // 成本口径：smart 自动 / avg 买入均价 / ex 摊薄 / div 分红冲减
+  costV: 2,               // 口径版本：老数据升级时把 costMode 重置成 smart
   rateBase: 'auto',       // 盈亏率分母：auto = 卖过就按累计买入，cost = 剩余持仓成本，buy = 累计买入
   theme: 'light'
 };
@@ -1134,7 +1140,10 @@ function load() {
     s.bollP = ['day', 'week', 'month'].indexOf(o.bollP) >= 0 ? o.bollP : 'day';
     s.bollFq = o.bollFq === 'none' ? 'none' : 'qfq';
     s.pnlMode = o.pnlMode === 'div' ? 'div' : 'ex';
-    s.costMode = o.costMode === 'div' ? 'div' : 'ex';
+    s.costMode = ['smart', 'avg', 'ex', 'div'].indexOf(o.costMode) >= 0 ? o.costMode : 'smart';
+    // 老版本 costMode 只有 ex/div、用户也没主动选过，升级时统一回到「自动」，免得继续看失真的摊薄价
+    if (o.costV !== 2) s.costMode = 'smart';
+    s.costV = 2;
     s.rateBase = ['auto', 'cost', 'buy'].indexOf(o.rateBase) >= 0 ? o.rateBase : 'auto';
     return s;
   } catch (e) {
@@ -1840,6 +1849,7 @@ function holdOf(st) {
   // 按日期升序；同一天内保持录入顺序（数组顺序），这样「先买后卖」不会被随机打乱
   const list = (st.trades || []).slice().sort((a, b) => (a.d < b.d ? -1 : a.d > b.d ? 1 : 0));
   let sh = 0, cost = 0, buyAmt = 0, sellAmt = 0, fee = 0, sold = 0, carry = 0;
+  let avgIn = 0;                        // 移动加权买入均价：只在买入时更新，卖出不动（券商 App 的「成本价」多半是这个）
   let over = 0, drop = 0, feeN = 0;     // 数据体检：卖出超持仓 / 被丢弃的卖出 / 填了费用的笔数
   let sellN = 0;
   list.forEach((t) => {
@@ -1847,6 +1857,9 @@ function holdOf(st) {
     if (t.t === 'B') {
       fee += f;
       if (f > 0) feeN++;
+      // 加权平均：老仓的成本 + 这笔新买的钱，除以买完后的股数
+      const n = sh + t.sh;
+      if (n > 0) avgIn = (avgIn * sh + amt + f) / n;
       sh += t.sh; cost += amt + f; buyAmt += amt + f;
     } else {
       // 卖出只冲减实际持有的股数，超出部分（补录错误）不计入
@@ -1860,12 +1873,12 @@ function holdOf(st) {
       const net = t.px * c - fr;                  // 卖出净额（已扣费）
       cost -= net; sh -= c; sellAmt += net; sold += c;
       // 清仓：剩余成本结转为「已清仓盈亏」，成本归零，下次买入重新起算（与券商一致）
-      if (sh <= 0) { carry -= cost; cost = 0; sh = 0; }
+      if (sh <= 0) { carry -= cost; cost = 0; sh = 0; avgIn = 0; }
     }
   });
   const avg = sh > 0 ? cost / sh : 0;
   const led = divLedger(st);
-  return { sh: sh, cost: cost, avg: avg, buyAmt: buyAmt, sellAmt: sellAmt, sold: sold,
+  return { sh: sh, cost: cost, avg: avg, avgIn: avgIn, buyAmt: buyAmt, sellAmt: sellAmt, sold: sold,
            fee: fee, carry: carry, list: list, over: over, drop: drop, feeN: feeN, sellN: sellN,
            div: led.net, divGross: led.gross, divTax: led.tax,
            divPending: led.pending, divPendingTax: led.pendingTax,
@@ -1903,7 +1916,13 @@ function posOf(st) {
   const costB = h.cost - h.div;
   const pnlB = num + h.div;
   const baseB = pickBase(costB > 0 ? costB : 0);
-  return Object.assign(h, {
+  // 买入均价口径（移动加权，卖出不改成本价）—— 多数券商 App「成本价」栏用的就是这个。
+  // 和摊薄成本的区别：摊薄成本会被已实现盈亏改写，卖出越多越离谱
+  // （买入均价 2.686 的 ETF，割肉后摊薄成本能变成 8.163）。
+  const costIn = (h.sh > 0 && h.avgIn > 0) ? h.avgIn * h.sh : 0;
+  const pnlIn = costIn > 0 ? mv - costIn : 0;
+  const dilution = (h.avgIn > 0 && h.sh > 0 && h.avg > 0) ? h.avg / h.avgIn : 1;
+  const out = Object.assign(h, {
     mv: mv,
     pnl: num,              // 表格里显示的那个盈亏（券商口径）
     pnlHold: hold,         // 当前持仓浮盈
@@ -1924,22 +1943,42 @@ function posOf(st) {
     avgB: h.sh > 0 ? costB / h.sh : 0,
     pnlB: pnlB,
     rateB: baseB > 0 ? pnlB / baseB * 100 : 0,
-    baseB: baseB
+    baseB: baseB,
+    costIn: costIn,
+    pnlIn: pnlIn,
+    rateIn: costIn > 0 ? pnlIn / costIn * 100 : 0,
+    dilution: dilution
   });
+  out.cv = costView(out);
+  return out;
 }
 
-/** 当前成本口径：ex = 摊薄成本（不含分红），div = 分红冲减成本（部分券商） */
+/** 成本口径
+ *   smart = 自动：摊薄成本价被卖出压得明显偏高（>买入均价 1.25 倍）就改用买入均价，否则有分红用分红冲减
+ *   avg   = 买入均价（移动加权，卖出不改成本价）—— 多数券商 App 的「成本价」
+ *   ex    = 摊薄成本（累计买入 − 累计卖出）
+ *   div   = 分红冲减成本（摊薄成本 − 税后净分红）
+ */
+function costKind(p) {
+  const m = S.costMode;
+  if (m === 'avg' || m === 'ex' || m === 'div') return m;
+  if (!(p.sh > 0)) return 'ex';
+  if (p.avgIn > 0 && p.dilution > 1.25) return 'avg';   // 摊薄成本价已失真，券商那栏多半是买入均价
+  if (p.divGross > 0.005 && p.costB > 0) return 'div';
+  return 'ex';
+}
 function costView(p) {
-  const on = S.costMode === 'div' && p.sh > 0 && p.divGross > 0.005;
-  return {
-    on: on,
-    cost: on ? p.costB : p.cost,
-    avg: on ? p.avgB : p.avg,
-    pnl: on ? p.pnlB : p.pnl,
-    rate: on ? p.rateB : p.rate,
-    costAlt: on ? p.cost : p.costB,
-    avgAlt: on ? p.avg : p.avgB
-  };
+  const k = costKind(p);
+  const out = { kind: k, on: k === 'div' };
+  if (k === 'avg') {
+    out.cost = p.costIn; out.avg = p.avgIn; out.pnl = p.pnlIn; out.rate = p.rateIn;
+  } else if (k === 'div') {
+    out.cost = p.costB; out.avg = p.avgB; out.pnl = p.pnlB; out.rate = p.rateB;
+  } else {
+    out.cost = p.cost; out.avg = p.avg; out.pnl = p.pnl; out.rate = p.rate;
+  }
+  out.label = k === 'avg' ? '买入均价' : k === 'div' ? '分红冲减成本' : '摊薄成本';
+  return out;
 }
 
 /** 当前盈亏口径：ex = 券商口径（不含分红），div = 含分红（税后） */
@@ -1965,7 +2004,7 @@ function renderHead() {
     '<th colspan="3" class="gsep">分红质量</th>' +
     (S.boll ? '<th colspan="1" class="gsep bollh" title="BOLL(20,2) 前复权轨道 · 与券商口径一致 · 点标题可重新拉取 K 线">BOLL 位置</th>' : '') +
     '<th rowspan="2" class="gsep posh" title="持仓成本与总盈亏（当前口径：' +
-      (S.costMode === 'div' ? '分红冲减成本' : '摊薄成本，分红不冲减') +
+      (({ smart: '自动挑口径', avg: '买入均价', ex: '摊薄成本', div: '分红冲减成本' })[S.costMode] || '自动挑口径') +
       '）\n盈亏率 = 持仓盈亏 ÷ ' +
       (S.rateBase === 'cost' ? '剩余持仓成本' : S.rateBase === 'buy' ? '累计买入额'
         : '累计买入额（没卖过时等于持仓成本）') +
@@ -2067,7 +2106,7 @@ function visibleStocks() {
     if (key === 'bbPos') return bbPos(a) - bbPos(b);
     if (key === 'years') return (b.years || 0) - (a.years || 0);
     if (key === 'price') return (b.price || 0) - (a.price || 0);
-    if (key === 'pnl') return posOf(b).rate - posOf(a).rate;
+    if (key === 'pnl') return posOf(b).cv.rate - posOf(a).cv.rate;
     if (key === 'cost') return posOf(b).cost - posOf(a).cost;
     return yieldOf(b) - yieldOf(a);
   });
@@ -2241,13 +2280,16 @@ function divCell(st) {
 }
 
 /* 成本对账里的「一键换口径」按钮 */
+const COST_ORD = ['smart', 'avg', 'ex', 'div'];
+const COST_CN = { smart: '自动', avg: '买入均价', ex: '摊薄成本', div: '分红冲减' };
 $('plCost').addEventListener('click', (e) => {
   if (!e.target.closest('[data-costsw]')) return;
-  S.costMode = S.costMode === 'div' ? 'ex' : 'div';
+  const i = COST_ORD.indexOf(S.costMode);
+  S.costMode = COST_ORD[(i + 1) % COST_ORD.length];
   saveNow();
   render();
   renderPlan();
-  toast('成本口径已切到「' + (S.costMode === 'div' ? '分红冲减' : '摊薄') + '」');
+  toast('成本口径已切到「' + COST_CN[S.costMode] + '」');
 });
 
 /** 持仓 / 盈亏 单元格 */
@@ -2255,24 +2297,40 @@ function posCell(st) {
   const p = posOf(st);
   if (p.sh > 0) {
     const cv = costView(p);
-    const v = cv.on
-      ? { useDiv: true, main: cv.pnl, mainRate: cv.rate, alt: p.pnl, altLabel: '不含息' }
-      : pnlView(p);
+    // 分红有两种已计入方式：成本口径选了「分红冲减」时已含在成本里；否则按盈亏口径决定要不要加上去
+    const divOn = p.divGross > 0.005;
+    const costDiv = cv.kind === 'div';
+    const pnlNoDiv = cv.pnl;
+    const pnlWithDiv = costDiv ? cv.pnl : cv.pnl + p.div;
+    const den = cv.cost > 0 ? cv.cost : (p.base > 0 ? p.base : 0);
+    const wantDiv = S.pnlMode === 'div' && divOn && !costDiv;
+    const v = {
+      main: wantDiv ? pnlWithDiv : pnlNoDiv,
+      mainRate: den > 0 ? (wantDiv ? pnlWithDiv : pnlNoDiv) / den * 100 : 0,
+      alt: wantDiv ? pnlNoDiv : pnlWithDiv,
+      altLabel: wantDiv ? '不含息' : '含息'
+    };
     const cls = v.main > 0.005 ? 'up' : v.main < -0.005 ? 'dn' : 'flat';
     const dcls = v.alt > 0.005 ? 'up' : v.alt < -0.005 ? 'dn' : 'flat';
     const perDiv = p.sh > 0 ? p.divGross / p.sh : 0;
-    const tip = '持仓 ' + p.sh + ' 股 · 成本 ' + fmtMoney(cv.cost)
-      + '（' + (cv.on ? '分红冲减口径' : '摊薄口径') + '，已扣买卖费用 ' + fmtMoney(p.fee) + '）'
+    const tip = '持仓 ' + p.sh + ' 股 · ' + cv.label + ' ' + fmtMoney(cv.cost)
+      + '（已扣买卖费用 ' + fmtMoney(p.fee) + '）'
       + '\n成本价 ' + cv.avg.toFixed(3) + ' · 现价 ' + (st.price > 0 ? st.price.toFixed(2) : '—')
       + '\n市值 ' + fmtMoney(p.mv) + ' · 盈亏 ' + fmtMoney(v.main, true) + '（' + fmtPct(v.mainRate) + '）'
       + (p.divGross > 0.005
         ? '\n持有期分红 ' + fmtMoney(p.divGross) + (p.divApprox ? '（按年度估算）' : '（按除息日逐次计入）')
           + ' ≈ 每股 ' + perDiv.toFixed(3) + ' 元'
           + '\n已扣红利税 ' + fmtMoney(p.divTax) + ' · 净分红 ' + fmtMoney(p.div)
-          + '\n含息盈亏 ' + fmtMoney(p.pnlDiv, true) + '（' + fmtPct(p.rateDiv) + '）'
-          + '\n———— 另一种成本口径 ————'
-          + '\n' + (cv.on ? '摊薄（不含分红）' : '分红冲减（部分券商）') + '成本价 ' + cv.avgAlt.toFixed(3)
-          + ' · 成本 ' + fmtMoney(cv.costAlt)
+          + '\n含息盈亏 ' + fmtMoney(pnlWithDiv, true)
+        : '')
+      + '\n———— 三种成本口径 ————'
+      + '\n买入均价（卖出不改） ' + p.avgIn.toFixed(3) + ' · 成本 ' + fmtMoney(p.costIn)
+        + ' · ' + fmtMoney(p.pnlIn, true) + '（' + fmtPct(p.rateIn) + '）'
+      + '\n摊薄成本（买−卖）    ' + p.avg.toFixed(3) + ' · 成本 ' + fmtMoney(p.cost)
+        + ' · ' + fmtMoney(p.pnl, true) + '（' + fmtPct(p.rate) + '）'
+      + (divOn
+        ? '\n分红冲减成本        ' + p.avgB.toFixed(3) + ' · 成本 ' + fmtMoney(p.costB)
+          + ' · ' + fmtMoney(p.pnlB, true) + '（' + fmtPct(p.rateB) + '）'
         : '')
       + (p.sh > 0 && p.divPendingTax > 0.005
         ? '\n仍持有 ' + shFmt(p.sh) + ' 股 · 这部分分红未扣税，若今天卖出约需补 ' + fmtMoney(p.divPendingTax)
@@ -2281,16 +2339,20 @@ function posCell(st) {
           + '（以前清仓结转，已单独记账，不计入上面的收益率）' : '')
       + '\n累计买入 ' + fmtMoney(p.buyAmt) + ' · 累计卖出 ' + fmtMoney(p.sellAmt)
       + (p.diluted && Math.abs(p.rateCost - p.rateBuy) > 0.05
-        ? '\n盈亏率两种口径：÷累计投入 ' + fmtPct(p.rateBuy) + ' · ÷剩余成本 ' + fmtPct(p.rateCost)
+        ? '\n盈亏率两种分母：÷累计投入 ' + fmtPct(p.rateBuy) + ' · ÷剩余成本 ' + fmtPct(p.rateCost)
           + '\n（卖过之后剩余成本被摊薄，÷它的率会虚高，设置里可切）'
         : '')
       + '\n点击查看买卖计划与成交记录';
+    // 卖过之后「持仓浮盈」和「累计总盈亏」是两个数，都摆出来才不会误判
+    const showAll = p.diluted && Math.abs(p.pnl - p.pnlAll) > 0.5 && cv.kind !== 'avg';
     return '<td class="pos" data-act="plan" title="' + esc(tip) + '">' +
       '<div class="ph">' + shFmt(p.sh) + '股<i>' + (cv.avg > 0 ? '本 ' + fmtP(cv.avg) : '负成本') + '</i></div>' +
       '<div class="pn ' + cls + '">' + fmtMoney(v.main, true) + '<i>' + fmtPct(v.mainRate) + '</i></div>' +
-      (p.divGross > 0.005
-        ? '<div class="pd ' + dcls + '">' + v.altLabel + ' ' + fmtMoney(v.alt, true) + '</div>'
-        : '') +
+      (showAll
+        ? '<div class="pd ' + (p.pnlAll > 0 ? 'up' : 'dn') + '">累计 ' + fmtMoney(p.pnlAll, true) + '</div>'
+        : (p.divGross > 0.005 && !costDiv
+          ? '<div class="pd ' + dcls + '">' + v.altLabel + ' ' + fmtMoney(v.alt, true) + '</div>'
+          : '')) +
     '</td>';
   }
   const pl = planSum(st);
@@ -2378,17 +2440,18 @@ function renderSum(list) {
   const arr = list || [];
   let sh = 0, cost = 0, mv = 0, div = 0, base = 0, closed = 0, saleAll = 0;
   let holdN = 0, planN = 0, planAmt = 0, planSh = 0, divAll = 0, divTax = 0, divPend = 0;
-  let pnlEx = 0, pnlDiv = 0, pnlB = 0, realAll = 0, baseCostAll = 0;
-  const useCostDiv = S.costMode === 'div';
+  let pnlEx = 0, pnlDiv = 0, pnlB = 0, realAll = 0, baseCostAll = 0, pnlCur = 0;
   arr.forEach((st) => {
     const p = posOf(st);
+    const cv = p.cv;
     if (p.sh > 0) {
-      holdN++; sh += p.sh; cost += useCostDiv ? p.costB : p.cost; mv += p.mv;
+      holdN++; sh += p.sh; cost += cv.cost; mv += p.mv;
       // 只有持仓才进分母，否则已清仓股票的累计买入额会把收益率稀释掉
-      base += useCostDiv ? p.baseB : p.base;
-      baseCostAll += p.baseCost;
+      base += cv.kind === 'avg' ? cv.cost : (cv.kind === 'div' ? p.baseB : p.base);
+      baseCostAll += cv.kind === 'avg' ? p.costIn : p.baseCost;
       realAll += p.realized;
       pnlEx += p.pnl; pnlDiv += p.pnlDiv; pnlB += p.pnlB;
+      pnlCur += (S.pnlMode === 'div' && p.divGross > 0.005 && cv.kind !== 'div') ? cv.pnl + p.div : cv.pnl;
     } else {
       if (Math.abs(p.pnlAll) > 0.005) closed++;
       realAll += p.pnlAll;      // 已清仓的结转盈亏单独统计，不混进持仓的收益率
@@ -2402,9 +2465,8 @@ function renderSum(list) {
     if (pl.bSh > 0) { planN++; planAmt += pl.bAmt; planSh += pl.bSh; }
   });
 
-  const showDiv = useCostDiv && divAll > 0.005;
-  const pnl = showDiv ? pnlB
-    : (S.pnlMode === 'div' && divAll > 0.005) ? pnlDiv : pnlEx;
+  const showDiv = S.pnlMode === 'div' && divAll > 0.005;
+  const pnl = pnlCur;
   const rate = base > 0 ? pnl / base * 100 : 0;
   const cls = pnl > 0.005 ? 'up' : pnl < -0.005 ? 'dn' : '';
   const filtered = arr.length !== S.stocks.length;
@@ -2890,9 +2952,9 @@ function renderPlan() {
   if (!st) { closeMask('planMask'); return; }
   const pl = planSum(st);
   const pos = posOf(st);
-  const cvp = costView(pos);                 // 成本口径：摊薄 / 分红冲减
-  const pnlMain = cvp.on ? pos.pnlB : pos.pnl;
-  const pnlAlt = cvp.on ? pos.pnl : pos.pnlDiv;
+  const cvp = costView(pos);                 // 成本口径：自动 / 买入均价 / 摊薄 / 分红冲减
+  const pnlMain = cvp.pnl;
+  const pnlAlt = cvp.kind === 'div' ? pos.pnl : cvp.pnl + pos.div;
   const pnlCls = pnlMain > 0.005 ? 'up' : pnlMain < -0.005 ? 'dn' : '';
 
   $('plTitle').textContent = (st.name || st.code) + (st.price > 0 ? ' · 现价 ' + st.price.toFixed(2) : '');
@@ -2907,13 +2969,14 @@ function renderPlan() {
     card('持仓盈亏',
       (pos.sh > 0 || Math.abs(pnlMain) > 0.005) ? fmtMoney(pnlMain, true) : '—',
       pos.sh > 0
-        ? (pos.sh + ' 股 · ' + (cvp.on ? '分红冲减后成本 ' : '成本 ') + fmtMoney(cvp.cost))
+        ? (pos.sh + ' 股 · ' + cvp.label + ' ' + fmtMoney(cvp.cost)
+          + (cvp.cost > 0 ? ' · ' + fmtPct(cvp.rate) : ''))
         : '未登记成交',
       pnlCls) +
-    card(cvp.on ? '不含息盈亏' : '含息盈亏',
+    card(cvp.kind === 'div' ? '不含息盈亏' : '含息盈亏',
       pos.divGross > 0 ? fmtMoney(pnlAlt, true) : '—',
       pos.divGross > 0
-        ? (cvp.on
+        ? (cvp.kind === 'div'
           ? '分红 ' + fmtMoney(pos.div) + ' 已冲减成本'
           : '分红 ' + fmtMoney(pos.divGross) + ' − 税 ' + fmtMoney(pos.divTax))
         : '分红按除息日累计',
@@ -3004,23 +3067,33 @@ function renderPlan() {
     let h = recRow('累计买入', fmtMoney(pos.buyAmt), '含费用 ' + fmtMoney(pos.fee) + ' · ' + nB + ' 笔');
     h += recRow('累计卖出', '−' + fmtMoney(pos.sellAmt), '已扣费用 · ' + nS + ' 笔');
     if (pos.sh > 0) {
+      h += recRow('买入均价', fmtMoney(pos.costIn) + ' ÷ ' + shFmt(pos.sh) + ' 股',
+        '= ' + pos.avgIn.toFixed(3) + ' 元/股 · 卖出不改，券商「成本价」多半是这个', cvp.kind === 'avg');
       h += recRow('摊薄成本', fmtMoney(pos.cost) + ' ÷ ' + shFmt(pos.sh) + ' 股',
-        '= ' + pos.avg.toFixed(3) + ' 元/股', true);
+        '= ' + pos.avg.toFixed(3) + ' 元/股'
+        + (pos.dilution > 1.25 ? '（被卖出摊薄到 ' + pos.dilution.toFixed(1) + ' 倍，别拿它当成本价）' : ''),
+        cvp.kind === 'ex');
       if (pos.divGross > 0.005) {
         h += recRow('持有期分红', '−' + fmtMoney(pos.div),
           '税前 ' + fmtMoney(pos.divGross) + ' − 税 ' + fmtMoney(pos.divTax)
           + ' · ≈ 每股 ' + perDiv.toFixed(3));
         h += recRow('分红冲减成本', fmtMoney(pos.costB) + ' ÷ ' + shFmt(pos.sh) + ' 股',
-          '= ' + pos.avgB.toFixed(3) + ' 元/股', true);
+          '= ' + pos.avgB.toFixed(3) + ' 元/股', cvp.kind === 'div');
       }
       if (pos.carry) h += recRow('已实现(清仓结转)', fmtMoney(pos.carry, true), '之前清仓赚亏的钱，单独记账，不计入上面的收益率');
       // 盈亏率对账：分子一样，分母不同，率能差出十倍
-      h += recRow('总盈亏', fmtMoney(pos.pnl, true) + ' ÷ ' + fmtMoney(pos.base),
-        '= ' + fmtPct(pos.rate) + '（当前口径）', true);
+      h += recRow('当前显示', COST_CN[cvp.kind] + ' · 成本 ' + fmtMoney(cvp.cost),
+        '盈亏 ' + fmtMoney(cvp.pnl, true) + '（' + fmtPct(cvp.rate) + '）', true);
+      h += recRow('累计总盈亏', fmtMoney(pos.pnlAll, true) + ' ÷ ' + fmtMoney(pos.baseBuy),
+        '= ' + fmtPct(pos.rateBuy) + '，含已经卖出落袋的部分', false);
       if (pos.diluted && Math.abs(pos.rateCost - pos.rateBuy) > 0.05) {
-        h += recRow('盈亏率两种算法',
+        h += recRow('盈亏率两种分母',
           '÷累计投入 <b>' + fmtPct(pos.rateBuy) + '</b> · ÷剩余成本 ' + fmtPct(pos.rateCost),
           '卖过之后两者会差很远，多数券商用前者');
+      }
+      if (pos.dilution > 1.25) {
+        h += recRow('口径提醒', '摊薄成本价 ' + pos.avg.toFixed(3) + ' 是割肉割出来的',
+          '按买入均价算，实际只' + (pos.rateIn < 0 ? '亏' : '赚') + ' ' + Math.abs(pos.rateIn).toFixed(2) + '%');
       }
     }
     // 数据体检：成交/分红记录常见的问题，直接点出来
@@ -3037,7 +3110,7 @@ function renderPlan() {
       '券商 App 的成本价通常是<b>分红冲减成本</b>那一行；' +
       '如果两行都对不上，多半是成交记录有缺失 —— 少录一笔卖出，成本就会偏高。</span>' +
       '<button class="btn sm" data-costsw style="flex:none">' +
-      (S.costMode === 'div' ? '改回摊薄口径' : '按分红冲减口径显示') + '</button></div>';
+      '换成「' + COST_CN[COST_ORD[(COST_ORD.indexOf(S.costMode) + 1) % COST_ORD.length]] + '」' + '</button></div>';
     pc.innerHTML = h;
   }
 
@@ -3432,9 +3505,9 @@ document.querySelectorAll('#cfgPnl [data-pnl]').forEach((b) => {
 });
 
 /* 成本口径切换（摊薄 / 分红冲减） */
-let costPick = 'ex';
+let costPick = 'smart';
 function costPaint(v) {
-  costPick = v === 'div' ? 'div' : 'ex';
+  costPick = ['smart', 'avg', 'ex', 'div'].indexOf(v) >= 0 ? v : 'smart';
   document.querySelectorAll('#cfgCost [data-cost]').forEach((x) => x.classList.toggle('on', x.dataset.cost === costPick));
 }
 document.querySelectorAll('#cfgCost [data-cost]').forEach((b) => {
@@ -3710,21 +3783,30 @@ function fmtEtfPxHelp(v) { return etfPx(v) + ' 元'; }
 function etfPosCell(it) {
   const p = posOf(it);
   if (p.sh > 0) {
-    const cls = p.pnl > 0.005 ? 'up' : p.pnl < -0.005 ? 'dn' : 'flat';
-    const tip = '持仓 ' + p.sh + ' 份 · 摊薄成本 ' + fmtMoney(p.cost)
-      + (p.avg > 0 ? '（成本价 ' + etfPx(p.avg) + '）' : '（已收回成本）')
+    const cv = costView(p);
+    const cls = cv.pnl > 0.005 ? 'up' : cv.pnl < -0.005 ? 'dn' : 'flat';
+    const tip = '持仓 ' + p.sh + ' 份 · ' + cv.label + ' ' + fmtMoney(cv.cost)
+      + (cv.avg > 0 ? '（成本价 ' + etfPx(cv.avg) + '）' : '（已收回成本）')
       + '\n现价 ' + (it.price > 0 ? etfPx(it.price) : '—') + ' · 市值 ' + fmtMoney(p.mv)
-      + '\n盈亏 ' + fmtMoney(p.pnl, true) + '（' + fmtPct(p.rate) + '）'
+      + '\n盈亏 ' + fmtMoney(cv.pnl, true) + '（' + fmtPct(cv.rate) + '）'
+      + '\n———— 两种成本口径 ————'
+      + '\n买入均价（卖出不改） ' + (p.avgIn > 0 ? etfPx(p.avgIn) : '—') + ' · 成本 ' + fmtMoney(p.costIn)
+        + ' · ' + fmtMoney(p.pnlIn, true) + '（' + fmtPct(p.rateIn) + '）'
+      + '\n摊薄成本（买−卖）    ' + (p.avg > 0 ? etfPx(p.avg) : '负成本') + ' · 成本 ' + fmtMoney(p.cost)
+        + ' · ' + fmtMoney(p.pnl, true) + '（' + fmtPct(p.rate) + '）'
+      + (p.dilution > 1.25
+        ? '\n（卖出把摊薄成本价抬到了买入均价的 ' + p.dilution.toFixed(1) + ' 倍，券商那栏一般看买入均价）'
+        : '')
       + (p.realized ? '\n另有已实现 ' + fmtMoney(p.realized, true) + '（以前清仓结转）' : '')
       + '\n累计买入 ' + fmtMoney(p.buyAmt) + ' · 累计卖出 ' + fmtMoney(p.sellAmt)
-      + (p.diluted && Math.abs(p.rateCost - p.rateBuy) > 0.05
-        ? '\n盈亏率两种口径：÷累计投入 ' + fmtPct(p.rateBuy) + '（多数券商） · ÷剩余成本 ' + fmtPct(p.rateCost)
-          + '\n（卖过之后剩余成本被摊薄，÷它的率会虚高，设置里可切）'
-        : '')
+      + '\n累计总盈亏（含已卖出） ' + fmtMoney(p.pnlAll, true)
+        + (p.baseBuy > 0 ? '（' + fmtPct(p.pnlAll / p.baseBuy * 100) + ' ÷累计投入）' : '')
       + '\n点击查看买卖计划与成交记录';
+    const showAll = p.diluted && Math.abs(cv.pnl - p.pnlAll) > 0.5;
     return '<td class="pos" data-act="plan" title="' + esc(tip) + '">' +
-      '<div class="ph">' + shFmt(p.sh) + '份<i>' + (p.avg > 0 ? '本 ' + etfPx(p.avg) : '负成本') + '</i></div>' +
-      '<div class="pn ' + cls + '">' + fmtMoney(p.pnl, true) + '<i>' + fmtPct(p.rate) + '</i></div>' +
+      '<div class="ph">' + shFmt(p.sh) + '份<i>' + (cv.avg > 0 ? '本 ' + etfPx(cv.avg) : '负成本') + '</i></div>' +
+      '<div class="pn ' + cls + '">' + fmtMoney(cv.pnl, true) + '<i>' + fmtPct(cv.rate) + '</i></div>' +
+      (showAll ? '<div class="pd ' + (p.pnlAll > 0 ? 'up' : 'dn') + '">累计 ' + fmtMoney(p.pnlAll, true) + '</div>' : '') +
     '</td>';
   }
   const pl = etfPlanSum(it);
@@ -3791,8 +3873,8 @@ function etfVisible() {
     if (key === 'chg') return (b.chg || 0) - (a.chg || 0);
     if (key === 'plan') return etfPlanSum(b).bAmt - etfPlanSum(a).bAmt;
     if (key === 'hit') return etfHitN(b) - etfHitN(a);
-    if (key === 'pnlAsc') return posOf(a).rate - posOf(b).rate;
-    return posOf(b).rate - posOf(a).rate;
+    if (key === 'pnlAsc') return posOf(a).cv.rate - posOf(b).cv.rate;
+    return posOf(b).cv.rate - posOf(a).cv.rate;
   });
   return arr;
 }
@@ -3801,11 +3883,15 @@ function etfSum(list) {
   const el = $('esum');
   const arr = list || [];
   let sh = 0, cost = 0, mv = 0, pnl = 0, planAmt = 0, planSh = 0, holdN = 0, closed = 0, filled = 0, sAmt = 0, sSh = 0, buyAll = 0, feeAll = 0, baseAll = 0;
-  let realAll = 0;
+  let realAll = 0, pnlAllSum = 0;
 
   arr.forEach((it) => {
     const p = posOf(it);
-    if (p.sh > 0) { holdN++; sh += p.sh; cost += p.cost; mv += p.mv; pnl += p.pnl; realAll += p.realized; baseAll += p.base; }
+    if (p.sh > 0) {
+      holdN++; sh += p.sh; cost += p.cv.cost; mv += p.mv; pnl += p.cv.pnl; realAll += p.realized;
+      baseAll += p.cv.kind === 'avg' ? p.cv.cost : p.base;
+      pnlAllSum += p.pnlAll;
+    }
     else { realAll += p.pnlAll; }
     buyAll += p.buyAmt;
     feeAll += p.fee;
@@ -3839,7 +3925,8 @@ function etfSum(list) {
     html += it2('持仓', holdN > 0 ? (holdN + ' 只' + (closed ? ' · 清仓 ' + closed : '')) : ('已清仓 ' + closed + ' 只'),
         sh > 0 ? shFmt(sh) + ' 份' : '当前空仓') +
       it2('总盈亏', fmtMoney(pnl, true),
-        fmtPct(rate) + (baseAll > 0 && Math.abs(baseAll - cost) > 0.5 ? ' · ÷累计投入 ' + fmtMoney(baseAll) : '')
+        fmtPct(rate) + (Math.abs(pnl - pnlAllSum) > 0.5 ? ' · 累计 ' + fmtMoney(pnlAllSum, true) : '')
+          + (baseAll > 0 && Math.abs(baseAll - cost) > 0.5 ? ' · ÷累计投入 ' + fmtMoney(baseAll) : '')
           + (Math.abs(realAll) > 0.005 ? ' · 另有已实现 ' + fmtMoney(realAll, true) : ''), true, cls) +
       it2('持仓成本', cost > 0 ? fmtMoney(cost) : '—', feeAll > 0 ? '含费用 ' + fmtMoney(feeAll) : '未计费用') +
       it2('市值', mv > 0 ? fmtMoney(mv) : '—', mv > 0 ? '按现价重估' : '当前空仓');
@@ -4426,13 +4513,13 @@ function etfExport() {
       it.price > 0 ? it.price.toFixed(3) : '',
       it.price > 0 ? it.chg.toFixed(2) : '',
       po.sh || '',
-      po.sh > 0 && po.avg > 0 ? po.avg.toFixed(3) : '',
-      has ? po.cost.toFixed(2) : '',
+      po.sh > 0 && po.cv.avg > 0 ? po.cv.avg.toFixed(3) : '',
+      has ? po.cv.cost.toFixed(2) : '',
       po.mv > 0 ? po.mv.toFixed(2) : '',
-      has ? po.pnl.toFixed(2) : '',
+      has ? po.cv.pnl.toFixed(2) : '',
       po.buyAmt > 0 ? po.buyAmt.toFixed(2) : '',
       po.sellAmt > 0 ? po.sellAmt.toFixed(2) : '',
-      has ? po.rate.toFixed(2) : '',
+      has ? po.cv.rate.toFixed(2) : '',
       has ? po.rateBuy.toFixed(2) : '',
       pl.bSh || '', pl.bAmt > 0 ? pl.bAmt.toFixed(2) : '',
       pl.sSh || '', pl.sAmt > 0 ? pl.sAmt.toFixed(2) : ''
@@ -4664,7 +4751,7 @@ function syncApply(p) {
   if (['day', 'week', 'month'].indexOf(s.bollP) >= 0) S.bollP = s.bollP;
   if (s.bollFq === 'qfq' || s.bollFq === 'none') S.bollFq = s.bollFq;
   if (s.pnlMode === 'div' || s.pnlMode === 'ex') S.pnlMode = s.pnlMode;
-  if (s.costMode === 'div' || s.costMode === 'ex') S.costMode = s.costMode;
+  if (['smart', 'avg', 'ex', 'div'].indexOf(s.costMode) >= 0) S.costMode = s.costMode;
   if (['auto', 'cost', 'buy'].indexOf(s.rateBase) >= 0) S.rateBase = s.rateBase;
   if (['yield','yieldAsc','chg','bbPos','years','price','pnl','cost','name','manual'].indexOf(s.sort) >= 0) S.sort = s.sort;
   if (typeof s.pin === 'boolean') S.pin = s.pin;
