@@ -330,7 +330,8 @@ tbody tr:hover .rowx{opacity:1}
 .syncsep{border-top:1px dashed var(--bd);margin:16px 0 14px}
 .gistline{display:flex;align-items:center;gap:7px;margin-top:10px;font-size:11.5px;color:var(--tx3);flex-wrap:wrap}
 .gistline code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11px;padding:2px 7px;
-  border-radius:5px;background:var(--bd2);color:var(--tx2);letter-spacing:.3px}
+  border-radius:5px;background:var(--bd2);color:var(--tx2);letter-spacing:.3px;cursor:pointer}
+.gistline code:hover{color:var(--pri);background:var(--pri-soft)}
 .gistline .btn{margin-left:auto;height:25px;padding:0 10px;font-size:11px;line-height:23px}
 .accts{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}
 .acct{display:inline-flex;align-items:center;gap:5px;padding:3px 5px 3px 10px;border-radius:99px;
@@ -5190,6 +5191,14 @@ $('syncGist').addEventListener('input', () => {
   const v = $('syncGist').value.trim();
   const id = parseGistId(v);
   if (v && !id) syncState('看不出 Gist ID：粘贴完整链接（gist.github.com/用户名/编号）或直接贴编号', 'err');
+});
+
+/* 点当前编号 → 填进下面的输入框，方便只换令牌 */
+$('syncNowId').addEventListener('click', () => {
+  if (!SYNC.gistId) return;
+  $('syncGist').value = SYNC.gistId;
+  syncState('已填入当前编号：要换令牌就填下面那栏「新令牌」，再点「连接并拉取」', 'ok');
+  try { $('syncTokenNew').focus(); } catch (e) {}
 });
 
 $('syncCopy').addEventListener('click', () => {
