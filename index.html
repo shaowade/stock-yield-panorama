@@ -3749,14 +3749,14 @@ function etfPlanSum(it) {
   return o;
 }
 /**
- * 档位距现价%：一律按当前价算，方向固定
- *   卖出档 → 恒为正：现价离卖点还有 |x|%（已经涨过则也按涨幅显示）
- *   买入档 → 恒为负：现价离买点还有 |x|%（已经跌破则按跌幅显示）
+ * 档位距现价%：带符号，一律是「这一档比现价高/低多少个点」
+ *   买入档：负 = 现价还在上面、要再跌这么多才到；正 = 现价已经跌破买点这么多（已到）
+ *   卖出档：正 = 现价还在下面、要再涨这么多才到；  负 = 现价已经涨过卖点这么多（已到）
+ * 这样「已到」的格子一定是正数，不会再出现「已到却写着 -5.2%、像是还要跌」的矛盾
  */
 function etfDev(it, px, kind) {
   if (!(px > 0) || !(it.price > 0)) return null;
-  const r = Math.abs((px - it.price) / it.price * 100);
-  return kind === 'buy' ? -r : r;
+  return (px - it.price) / it.price * 100;
 }
 /** 现价是否已触及该档（买：跌到价；卖：涨到价） */
 function etfHitAt(it, i, kind) {
