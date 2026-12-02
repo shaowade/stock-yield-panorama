@@ -251,6 +251,15 @@ html.dark .bpos-bar{background:linear-gradient(90deg,rgba(52,211,153,.5),rgba(12
 th.bollh{cursor:pointer;user-select:none}
 th.posh{background:var(--pri-soft);color:var(--pri);font-size:9.5px;line-height:1.4;
   letter-spacing:.2px;cursor:pointer;font-weight:700}
+/* 总市值列：紧跟持仓列，同色系但更淡，避免抢持仓盈亏的重点 */
+th.mvcol{background:var(--pri-soft);color:var(--pri);font-size:9.5px;line-height:1.4;
+  letter-spacing:.2px;font-weight:700;border-left:1px solid var(--bd2)}
+td.mvcol{padding:0 9px;text-align:right;border-left:1px solid var(--bd2);cursor:pointer;
+  transition:background .15s}
+td.mvcol:hover{background:var(--pri-soft)}
+.mvcol .mv{font-size:12px;font-weight:700;line-height:1.35;letter-spacing:-.2px;
+  font-variant-numeric:tabular-nums}
+.mvcol .cs{font-size:9.5px;font-weight:600;color:var(--tx3);line-height:1.3}
 .seg.mini{padding:1px;border-radius:6px;gap:0}
 .seg.mini button{padding:1px 6px;font-size:10.5px;font-weight:700;border-radius:5px;line-height:1.5}
 
@@ -2070,6 +2079,8 @@ function renderHead() {
         + (S.rateBase === 'buy' ? '累计买入额' : '持仓成本') + '，与券商 App 的总盈亏率一致' +
       '\n以前清仓的已实现盈亏单独显示，不混进这个率' +
       '\n点该列单元格可切换口径、看成本对账">持仓<br>成本·盈亏</th>' +
+    '<th rowspan="2" class="mvcol" title="总市值 = 持仓股数 × 现价（你这份持仓现在值多少钱）' +
+      '\n小字是占组合市值的比重，和顶部「市值」合计对得上">总市值</th>' +
     '<th colspan="' + s.length + '" class="gsep seg-sell">卖出网格 · 涨上去就卖</th>' +
     '<th colspan="' + b.length + '" class="gsep seg-buy">买入网格 · 跌下来就买</th>' +
     '</tr><tr class="c">' +
@@ -2100,7 +2111,7 @@ function renderCols() {
   const cg = document.querySelector('colgroup');
   if (!cg) return;
   const n = S.sell.length + S.buy.length;
-  const fixed = 728;
+  const fixed = 806;
   let gw = 74;
   let bw = S.boll ? 212 : 0;
   const wrap = $('twrap');
@@ -2120,7 +2131,7 @@ function renderCols() {
     + '<col style="width:74px"><col style="width:66px"><col style="width:60px"><col style="width:60px">'
     + '<col style="width:62px">';
   if (S.boll) h += '<col style="width:' + bw + 'px">';
-  h += '<col style="width:108px">';
+  h += '<col style="width:108px"><col style="width:78px">';
   S.sell.forEach(() => { h += '<col style="width:' + gw + 'px">'; });
   S.buy.forEach(() => { h += '<col style="width:' + gw + 'px">'; });
   cg.innerHTML = h;
@@ -2218,6 +2229,7 @@ function rowHTML(st) {
 
   h += bollCell(st);
   h += posCell(st);
+  h += mvCell(st);
   h += S.sell.map((yy) => gridCell(st, yy, 'sell')).join('');
   h += S.buy.map((yy) => gridCell(st, yy, 'buy')).join('');
   h += '</tr>';
@@ -2444,6 +2456,26 @@ function posCell(st) {
 }
 
 /* ------------------------- 渲染：整体 ------------------------- */
+let MVTOT = 0;   // 组合总市值（当前筛选范围内），给「总市值」列算占比用
+
+/** 总市值：持仓股数 × 现价，小字是占组合的比重 */
+function mvCell(st) {
+  const p = posOf(st);
+  if (!(p.sh > 0) || !(p.mv > 0)) {
+    return '<td class="num mvcol" data-act="plan" title="还没有持仓 · 点开记账">' +
+      '<div class="mv" style="color:var(--tx3)">—</div></td>';
+  }
+  const w = MVTOT > 0 ? p.mv / MVTOT * 100 : 0;
+  return '<td class="num mvcol" data-act="plan" title="' + esc(
+    '持仓 ' + shFmt(p.sh) + ' 股 × 现价 ' + fmtP(st.price) + ' = ' + fmtMoney(p.mv)
+    + '\n占组合市值 ' + w.toFixed(1) + '%'
+    + '\n（成本 ' + fmtMoney(p.cv.cost) + ' · 盈亏 ' + fmtMoney(p.cv.pnl, true) + '）'
+    + '\n点击看成交记录') + '">' +
+    '<div class="mv">' + fmtMoney(p.mv) + '</div>' +
+    '<div class="cs">' + w.toFixed(w >= 10 ? 0 : 1) + '%</div>' +
+  '</td>';
+}
+
 function render() {
   const wrapEl = $('twrap');
   const sl = wrapEl ? wrapEl.scrollLeft : 0;
@@ -2452,6 +2484,10 @@ function render() {
   renderHead();
   const list = visibleStocks();
   const tb = $('tbody');
+
+  // 先算一遍组合总市值，行里的「总市值」列要用它算占比（和顶部合计的「市值」同口径）
+  MVTOT = 0;
+  list.forEach((st) => { const p = posOf(st); if (p.sh > 0) MVTOT += p.mv; });
 
   if (!S.stocks.length) {
     tb.innerHTML = '';
@@ -2464,7 +2500,7 @@ function render() {
     $('twrap').querySelector('table').style.display = '';
     tb.innerHTML = list.map(rowHTML).join('');
     if (!list.length) {
-      const colN = 8 + (S.boll ? 1 : 0) + S.sell.length + S.buy.length;
+      const colN = 9 + (S.boll ? 1 : 0) + S.sell.length + S.buy.length;
       tb.innerHTML = '<tr><td colspan="' + colN + '" style="text-align:center;padding:40px 0;color:var(--tx3);font-size:12.5px">没有符合条件的标的</td></tr>';
     }  }
 
