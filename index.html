@@ -400,6 +400,22 @@ tbody tr:hover .rowx{opacity:1}
 .costwarn{display:block;color:#a16207;background:rgba(180,83,9,.07);border-radius:7px;
   padding:7px 9px;font-size:11px;font-weight:600;line-height:1.75;margin-top:5px}
 html.dark .costwarn{color:#fbbf24;background:rgba(251,191,36,.1)}
+.feehint{display:flex;align-items:center;flex-wrap:wrap;gap:4px;margin:-8px 0 12px;
+  padding:7px 9px;border-radius:8px;color:#a16207;background:rgba(180,83,9,.07);font-weight:600}
+.feehint b{font-weight:800}
+html.dark .feehint{color:#fbbf24;background:rgba(251,191,36,.1)}
+.feehint .btn.sm{padding:1px 7px;height:20px;font-size:10.5px;line-height:1;border-color:currentColor;color:inherit}
+.recon{display:flex;align-items:center;flex-wrap:wrap;gap:6px 10px;margin:0 0 12px;padding:7px 9px;
+  border:1px dashed var(--bd);border-radius:8px;font-size:11px;color:var(--tx3)}
+.recon b{font-size:10px;font-weight:800;color:var(--tx2);letter-spacing:.3px}
+.recon label{display:flex;align-items:center;gap:4px;font-weight:600}
+.recon input{width:82px;padding:2px 6px;height:22px;font-size:11px;border-radius:5px;
+  border:1px solid var(--bd2);background:var(--bg2);color:var(--tx)}
+.recon input:focus{outline:none;border-color:var(--pri);box-shadow:0 0 0 2px var(--pri-soft)}
+.recon span{flex:1 1 210px;min-width:0;line-height:1.6}
+.recon span.ok{color:var(--up)}
+.recon span.bad{color:#a16207}
+html.dark .recon span.bad{color:#fbbf24}
 .tlist .ti{display:flex;align-items:center;gap:8px;padding:6px 9px;font-size:11px;
   border-bottom:1px solid var(--bd2);font-variant-numeric:tabular-nums}
 .tlist .ti:last-child{border-bottom:0}
@@ -1015,6 +1031,13 @@ td.eg input::-webkit-outer-spin-button,td.eg input::-webkit-inner-spin-button{-w
     <h3>买卖计划与持仓 · <span id="epTitle" style="color:var(--pri)"></span></h3>
     <div class="bd">
       <div class="pcards" id="epCards"></div>
+      <div id="epFeeTip"></div>
+      <div class="recon">
+        <b>和券商对账</b>
+        <label>成本价<input id="recCost" type="number" step="0.001" min="0" placeholder="券商那栏"></label>
+        <label>盈亏<input id="recPnl" type="number" step="0.01" placeholder="如 -650.20"></label>
+        <span id="recOut">把券商 App 上的数填进来，这里算出差在哪</span>
+      </div>
 
       <div class="psec">
         <div class="shd"><b>买入计划</b><span>价格你自己定 · 跌到这一档就买这么多</span></div>
@@ -3699,6 +3722,12 @@ function etfSaveNow() {
 }
 function etfGet(id) { return ES.items.filter((x) => x.id === id)[0] || null; }
 function etfPx(v) { return (v > 0) ? v.toFixed(3).replace(/(\.\d\d)0$/, '$1') : '—'; }
+/** 场内 ETF 佣金估算：万 2.5、单笔最低 5 元（券商 App 的成本价都含这笔钱） */
+function etfFeeOf(amt) {
+  if (!(amt > 0)) return 0;
+  return Math.max(5, Math.round(amt * 0.00025 * 100) / 100);
+}
+function etfFeeAll(amts) { return amts.reduce((s, a) => s + etfFeeOf(a), 0); }
 
 /* ---------------- 计算 ---------------- */
 /** 计划汇总：买/卖各档的份数与金额 */
@@ -3838,6 +3867,10 @@ function etfPosCell(it) {
         : '')
       + (p.realized ? '\n另有已实现 ' + fmtMoney(p.realized, true) + '（以前清仓结转）' : '')
       + '\n累计买入 ' + fmtMoney(p.buyAmt) + ' · 累计卖出 ' + fmtMoney(p.sellAmt)
+      + '\n已记费用 ' + fmtMoney(p.fee)
+        + (p.list.length - p.feeN - p.drop > 0
+          ? '（' + (p.list.length - p.feeN - p.drop) + ' 笔没填，券商成本含佣金 → 点开可补记）'
+          : '')
       + '\n累计总盈亏（含已卖出） ' + fmtMoney(p.pnlAll, true)
         + (p.baseBuy > 0 ? '（' + fmtPct(p.pnlAll / p.baseBuy * 100) + ' ÷累计投入）' : '')
       + '\n点击查看买卖计划与成交记录';
@@ -4137,21 +4170,41 @@ function renderEPlan() {
   if (!it) { closeMask('etfPlanMask'); return; }
   const pl = etfPlanSum(it);
   const pos = posOf(it);
-  const pnlCls = pos.pnl > 0.005 ? 'up' : pos.pnl < -0.005 ? 'dn' : '';
+  const cv = costView(pos);
+  const pnlCls = cv.pnl > 0.005 ? 'up' : cv.pnl < -0.005 ? 'dn' : '';
 
   $('epTitle').textContent = (it.name || it.code) + (it.price > 0 ? ' · 现价 ' + etfPx(it.price) : '');
 
   const card = (k, v, sub, cls) => '<div class="pc"><b>' + k + '</b>' +
     '<span' + (cls ? ' class="' + cls + '"' : '') + '>' + v + '</span><em>' + sub + '</em></div>';
+  // 和列表同一口径（costView），避免弹窗与表格里两个数打架
   $('epCards').innerHTML =
     card('计划买入', pl.bAmt > 0 ? fmtMoney(pl.bAmt) : '—',
       pl.bSh > 0 ? shFmt(pl.bSh) + ' 份 · 均价 ' + etfPx(pl.avgB) : '下面填价格与份数') +
     card('计划卖出', pl.sAmt > 0 ? fmtMoney(pl.sAmt) : '—',
       pl.sSh > 0 ? shFmt(pl.sSh) + ' 份 · 均价 ' + etfPx(pl.avgS) : '下面填价格与份数') +
-    card('持仓成本', pos.sh > 0 ? fmtMoney(pos.cost) : '—',
-      pos.sh > 0 ? shFmt(pos.sh) + ' 份 · 成本价 ' + (pos.avg > 0 ? etfPx(pos.avg) : '负成本') : '未登记成交') +
-    card('持仓盈亏', (pos.sh > 0 || Math.abs(pos.pnl) > 0.005) ? fmtMoney(pos.pnl, true) : '—',
-      pos.sh > 0 ? '盈亏率 ' + fmtPct(pos.rate, 2) : '未登记成交', pnlCls);
+    card('持仓成本 · ' + cv.label, pos.sh > 0 ? fmtMoney(cv.cost) : '—',
+      pos.sh > 0 ? shFmt(pos.sh) + ' 份 · 成本价 ' + (cv.avg > 0 ? etfPx(cv.avg) : '负成本') : '未登记成交') +
+    card('持仓盈亏', (pos.sh > 0 || Math.abs(cv.pnl) > 0.005) ? fmtMoney(cv.pnl, true) : '—',
+      pos.sh > 0 ? '盈亏率 ' + fmtPct(cv.rate, 2) : '未登记成交', pnlCls);
+
+  // 券商成本含佣金。成交记录里没填费用时，成本会偏低、亏损会显得少几块到几十块，
+  // 这是「我券商显示 650.20，你显示 632.20」最常见的来源，直接给个补记入口。
+  const noFee = pos.list.filter((t) => !(Number(t.fee) > 0)).length;
+  if ($('epFeeTip')) {
+    if (!pos.list.length) {
+      $('epFeeTip').innerHTML = '';
+    } else if (noFee > 0) {
+      $('epFeeTip').innerHTML = '<div class="hint feehint">' +
+        '<b>' + noFee + ' 笔成交没填费用</b> · 券商 App 的成本价与盈亏是含佣金的，' +
+        '这里没算就会比券商少亏一点' +
+        '<button class="btn sm" id="epFeeFix" style="margin-left:8px">补记佣金</button>' +
+        '</div>';
+    } else {
+      $('epFeeTip').innerHTML = '<div class="hint feehint">已记费用 ' + fmtMoney(pos.fee) +
+        '（买入佣金进成本，卖出佣金单列，与券商口径一致）</div>';
+    }
+  }
 
   // 计划明细（买入 / 卖出各一表，5 列）
   const rows = (kind) => {
@@ -4208,6 +4261,7 @@ function renderEPlan() {
       '</div>';
     }).join('');
   }
+  reconRun();
 }
 
 function onEPlanInput(e) {
@@ -4259,6 +4313,88 @@ $('epTrades').addEventListener('click', (e) => {
   etfRender();
 });
 
+/** 补记佣金：券商 App 上总费用一次填，按每笔成交金额比例摊到各笔 */
+function etfFeeFix() {
+  const it = etfGet(epId);
+  if (!it) return;
+  const list = (it.trades || []).filter((t) => !(Number(t.fee) > 0) && t.px > 0 && t.sh > 0);
+  if (!list.length) { toast('每笔都已经填了费用', 'warn'); return; }
+  const sum = list.reduce((s, t) => s + t.px * t.sh, 0);
+  if (!(sum > 0)) { toast('成交金额为 0，先检查成交记录', 'warn'); return; }
+  const guess = Math.round(sum * 0.00025 * 100) / 100;   // 默认按万 2.5 估一个数，方便直接回车
+  const v = prompt('券商 App 上这 ' + list.length + ' 笔成交一共扣了多少费用（元）？'
+    + '\n按每笔成交金额比例分摊，填券商的数就能对齐成本价。', guess.toFixed(2));
+  if (v === null) return;
+  const total = Number(v);
+  if (!(total >= 0)) { toast('请输入数字', 'err'); return; }
+  list.forEach((t) => { t.fee = Math.round(total * (t.px * t.sh) / sum * 100) / 100; });
+  const got = list.reduce((s, t) => s + t.fee, 0);
+  list[list.length - 1].fee = Math.round((list[list.length - 1].fee + total - got) * 100) / 100;
+  etfSaveNow();
+  renderEPlan();
+  etfRender();
+  toast('已补记费用 ' + fmtMoney(total) + ' · 成本价与盈亏已按券商口径更新');
+}
+$('epFeeTip').addEventListener('click', (e) => {
+  if (e.target.closest('#epFeeFix')) etfFeeFix();
+});
+
+/** 和券商对账：把券商的成本价 / 盈亏填进来，反推差在哪 */
+function reconRun() {
+  const out = $('recOut');
+  if (!out) return;
+  const it = etfGet(epId);
+  if (!it) return;
+  const pos = posOf(it), cv = costView(pos);
+  if (!(pos.sh > 0)) { out.textContent = '还没有持仓，先登记成交'; out.className = ''; return; }
+  const cRaw = $('recCost').value.trim();
+  const pRaw = $('recPnl').value.trim();
+  if (!cRaw && !pRaw) { out.textContent = '把券商 App 上的数填进来，这里算出差在哪'; out.className = ''; return; }
+  const bits = [];
+  let cls = '';
+  const sh = pos.sh;
+  if (cRaw) {
+    const d = Number(cRaw) - cv.avg;
+    const money = d * sh;
+    if (Math.abs(money) < 0.01) { bits.push('成本价一致 ✓'); cls = 'ok'; }
+    else {
+      bits.push('成本价比这里' + (d > 0 ? '高 ' : '低 ') + Math.abs(d).toFixed(3) + '/份，折 ' + fmtMoney(Math.abs(money)));
+      if (d > 0) bits.push('券商成本更高，多半是<b>佣金没记进成交</b> → 上面「补记佣金」填 ' + fmtMoney(money));
+      else bits.push('你这边成本更高 → 看成交价是否录高了');
+      cls = 'bad';
+    }
+  }
+  if (pRaw) {
+    const d = Number(pRaw) - cv.pnl;
+    const costOk = !!cRaw && Math.abs(Number(cRaw) - cv.avg) * sh < 0.01;
+    if (Math.abs(d) < 0.01) { bits.push('盈亏一致 ✓'); if (cls !== 'bad') cls = 'ok'; }
+    else {
+      const per = d / sh;                 // 每份差多少元
+      const ticks = per / 0.001;          // 折成几个 0.001 元的最小价位
+      bits.push('券商盈亏比这里' + (d > 0 ? '高 ' : '低 ') + fmtMoney(Math.abs(d)));
+      if (costOk) {
+        bits.push('成本价已对上，所以差的是现价 ' + Math.abs(ticks).toFixed(0) + ' 个价位（刷新时点不同，不是算错）');
+      } else if (cRaw) {
+        bits.push('和上面那笔成本差是同一件事，补记后两边一起对上');
+      } else if (Math.abs(ticks) >= 0.6 && Math.abs(ticks) <= 8 && Math.abs(ticks - Math.round(ticks)) < 0.25) {
+        bits.push('两种可能：现价差 ' + Math.round(Math.abs(ticks)) + ' 个价位，或有 ' + fmtMoney(Math.abs(d))
+          + ' 佣金没记 —— 再填一个券商成本价就能分辨');
+      } else if (d < 0) {
+        bits.push('券商亏得更多 → 佣金没记，补记 ' + fmtMoney(-d) + ' 就对上');
+      } else {
+        bits.push('你这边亏得更多 → 看成本是不是多算了（成交价 / 份数 / 费用）');
+      }
+      cls = 'bad';
+    }
+  }
+  out.innerHTML = bits.join(' · ');
+  out.className = cls;
+}
+['recCost', 'recPnl'].forEach((id) => {
+  const el = $(id);
+  if (el) el.addEventListener('input', reconRun);
+});
+
 $('epFill').addEventListener('click', () => {
   const it = etfGet(epId);
   if (!it) return;
@@ -4280,14 +4416,14 @@ $('epFill').addEventListener('click', () => {
     return;
   }
   const msg = '按现价 ' + etfPx(it.price) + ' 登记成交？'
-    + (buys.length ? '\n· 买入 ' + buys.length + ' 档，共 ' + buys.reduce((s, l) => s + l.sh, 0) + ' 份 ≈ ' + fmtMoney(buys.reduce((s, l) => s + l.amt, 0)) : '')
-    + (sells.length ? '\n· 卖出 ' + sells.length + ' 档，共 ' + sells.reduce((s, l) => s + l.sh, 0) + ' 份 ≈ ' + fmtMoney(sells.reduce((s, l) => s + l.px * l.sh, 0)) : '')
-    + '\n（按各档目标价成交，不含手续费）';
+    + (buys.length ? '\n· 买入 ' + buys.length + ' 档，共 ' + buys.reduce((s, l) => s + l.sh, 0) + ' 份 ≈ ' + fmtMoney(buys.reduce((s, l) => s + l.amt, 0)) + ' · 佣金 ≈ ' + fmtMoney(etfFeeAll(buys.map((l) => l.amt))) : '')
+    + (sells.length ? '\n· 卖出 ' + sells.length + ' 档，共 ' + sells.reduce((s, l) => s + l.sh, 0) + ' 份 ≈ ' + fmtMoney(sells.reduce((s, l) => s + l.px * l.sh, 0)) + ' · 佣金 ≈ ' + fmtMoney(etfFeeAll(sells.map((l) => l.px * l.sh))) : '')
+    + '\n佣金按「万 2.5 · 每笔最低 5 元」估，会写进成交记录（和券商不一样可以直接改）';
   if (!confirm(msg)) return;
   const d = $('epD').value || new Date().toISOString().slice(0, 10);
   it.trades = it.trades || [];
-  buys.forEach((l) => { it.trades.push({ id: uid(), d: d, t: 'B', px: l.px, sh: l.sh, fee: 0 }); });
-  sells.forEach((l) => { it.trades.push({ id: uid(), d: d, t: 'S', px: l.px, sh: l.sh, fee: 0 }); });
+  buys.forEach((l) => { it.trades.push({ id: uid(), d: d, t: 'B', px: l.px, sh: l.sh, fee: etfFeeOf(l.amt) }); });
+  sells.forEach((l) => { it.trades.push({ id: uid(), d: d, t: 'S', px: l.px, sh: l.sh, fee: etfFeeOf(l.px * l.sh) }); });
   etfSaveNow();
   renderEPlan();
   etfRender();
